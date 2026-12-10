@@ -418,6 +418,9 @@ const idTranslations = {
     notesPlaceholder: 'Keterangan tambahan transaksi...',
     saveChanges: 'Simpan Perubahan',
     recordTransaction: 'Simpan Transaksi',
+    skipBtn: 'Lewati',
+    notifReviewBanner: (appName: string, current: number, total: number) =>
+      `Notifikasi ${appName} terdeteksi (${current} dari ${total}) — Pastikan pilihan Pengeluaran / Pemasukan sudah sesuai sebelum menyimpan.`,
   },
   backupModal: {
     title: 'Backup & Data Lokal',
@@ -458,14 +461,14 @@ const idTranslations = {
     notifStatusInactive: 'Belum Aktif',
     notifAndroidOnly: 'Android',
     notifToggleLabel: 'Aktifkan Auto-Catat',
-    notifToggleHint: 'Otomatis menyimpan transaksi masuk/keluar saat notifikasi diterima',
+    notifToggleHint: 'Buka form konfirmasi transaksi otomatis saat notifikasi bank/e-wallet masuk',
     notifAndroidOnlyHint:
       'Hanya tersedia di aplikasi Android melalui layanan Akses Notifikasi perangkat.',
     notifOpenSettingsBtn: 'Buka Izin',
     notifCheckStatusBtn: 'Cek Status',
     notifCheckingBtn: 'Memeriksa...',
     notifPermissionActiveFeedback:
-      'Akses notifikasi aktif. Transaksi masuk/keluar dari e-wallet & bank akan dicatat otomatis.',
+      'Akses notifikasi aktif. Notifikasi transaksi e-wallet & bank akan dibuka di form konfirmasi.',
     notifPermissionInactiveFeedback:
       'Akses notifikasi belum aktif. Aktifkan "Financial Tracker Auto-Record" di Pengaturan Android.',
     notifOpenSettingsError: 'Gagal membuka Pengaturan Akses Notifikasi perangkat.',
@@ -592,6 +595,23 @@ const idTranslations = {
     updateNowBtn: 'Update Sekarang',
     laterBtn: 'Nanti Saja',
     publishedPrefix: (date: string) => `Dirilis ${date}`,
+    preparingDownload: 'Menyiapkan unduhan pembaruan...',
+    downloadingProgress: (percent: number, downloadedMb: string, totalMb: string) =>
+      `Mengunduh pembaruan... ${percent}% (${downloadedMb} / ${totalMb})`,
+    downloadingUnknownSize: (downloadedMb: string) =>
+      `Mengunduh pembaruan... (${downloadedMb})`,
+    openingInstaller: 'Membuka pemasang aplikasi...',
+    permissionRequiredGuide:
+      "Aktifkan izin 'Izinkan dari sumber ini' di Setelan, lalu tekan tombol Pasang Sekarang.",
+    installNowBtn: 'Pasang Sekarang',
+    reopenInstallerBtn: 'Buka Pemasang Lagi',
+    retryDownloadBtn: 'Coba Unduh Lagi',
+    downloadingBtn: 'Mengunduh...',
+    downloadFailed:
+      'Gagal mengunduh pembaruan. Periksa koneksi internet Anda atau unduh melalui browser.',
+    installFileMissing:
+      'File pembaruan tidak ditemukan. Silakan unduh ulang atau gunakan tautan browser.',
+    downloadViaBrowser: 'Unduh via Browser (GitHub)',
   },
 };
 
@@ -881,6 +901,9 @@ const enTranslations: TranslationDictionary = {
     notesPlaceholder: 'Additional ledger context...',
     saveChanges: 'Save Changes',
     recordTransaction: 'Record Transaction',
+    skipBtn: 'Skip',
+    notifReviewBanner: (appName: string, current: number, total: number) =>
+      `${appName} notification detected (${current} of ${total}) — Please verify Expense / Income before saving.`,
   },
   backupModal: {
     title: 'Local Backup & Data',
@@ -921,14 +944,14 @@ const enTranslations: TranslationDictionary = {
     notifStatusInactive: 'Not Active',
     notifAndroidOnly: 'Android',
     notifToggleLabel: 'Enable Auto-Record',
-    notifToggleHint: 'Automatically save incoming/outgoing transactions when notifications arrive',
+    notifToggleHint: 'Automatically open the transaction review form when bank/e-wallet notifications arrive',
     notifAndroidOnlyHint:
       'Only available on the Android app via device Notification Access settings.',
     notifOpenSettingsBtn: 'Open Access',
     notifCheckStatusBtn: 'Check Status',
     notifCheckingBtn: 'Checking...',
     notifPermissionActiveFeedback:
-      'Notification access is active. E-wallet & bank transactions will be recorded automatically.',
+      'Notification access is active. E-wallet & bank transaction notifications will open for review.',
     notifPermissionInactiveFeedback:
       'Notification access is not active yet. Enable "Financial Tracker Auto-Record" in Android Settings.',
     notifOpenSettingsError: 'Failed to open device Notification Access settings.',
@@ -1055,6 +1078,23 @@ const enTranslations: TranslationDictionary = {
     updateNowBtn: 'Update Now',
     laterBtn: 'Later',
     publishedPrefix: (date: string) => `Released ${date}`,
+    preparingDownload: 'Preparing update download...',
+    downloadingProgress: (percent: number, downloadedMb: string, totalMb: string) =>
+      `Downloading update... ${percent}% (${downloadedMb} / ${totalMb})`,
+    downloadingUnknownSize: (downloadedMb: string) =>
+      `Downloading update... (${downloadedMb})`,
+    openingInstaller: 'Opening app installer...',
+    permissionRequiredGuide:
+      "Enable 'Allow from this source' in Settings, then tap Install Now.",
+    installNowBtn: 'Install Now',
+    reopenInstallerBtn: 'Open Installer Again',
+    retryDownloadBtn: 'Retry Download',
+    downloadingBtn: 'Downloading...',
+    downloadFailed:
+      'Failed to download the update. Check your internet connection or download via browser.',
+    installFileMissing:
+      'Downloaded update file was not found. Please download again or use the browser link.',
+    downloadViaBrowser: 'Download via Browser (GitHub)',
   },
 };
 

@@ -1,7 +1,30 @@
-import React, { useEffect } from 'react';
-import { ArrowRight, ExternalLink, Sparkles, X } from 'lucide-react';
-import { getDateLocale, useLanguage } from '../utils/i18n';
-import { APP_VERSION, ReleaseUpdateInfo } from '../utils/updateChecker';
+import React, { useEffect, useRef, useState } from 'react';
+import type { PluginListenerHandle } from '@capacitor/core';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Loader2,
+  PackageCheck,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { Language, getDateLocale, useLanguage } from '../utils/i18n';
+import {
+  APP_VERSION,
+  ReleaseUpdateInfo,
+  openReleaseUrl,
+} from '../utils/updateChecker';
+import {
+  ApkDownloadProgressEvent,
+  addApkDownloadProgressListener,
+  downloadAndInstallApk,
+  installDownloadedApk,
+  isInAppApkUpdateSupported,
+} from '../utils/appUpdaterBridge';
 
 export interface UpdateModalProps {
   isOpen: boolean;
@@ -10,6 +33,13 @@ export interface UpdateModalProps {
   onClose: () => void;
   onUpdateNow: (release: ReleaseUpdateInfo) => void;
 }
+
+type UpdateDownloadPhase =
+  | 'idle'
+  | 'downloading'
+  | 'installing'
+  | 'permission_required'
+  | 'error';
 
 function formatReleaseNotesLines(rawNotes: string): Array<{ isBullet: boolean; text: string }> {
   return rawNotes
@@ -31,6 +61,14 @@ function formatReleaseNotesLines(rawNotes: string): Array<{ isBullet: boolean; t
     .filter((entry) => entry.text.length > 0);
 }
 
+function formatMegabytes(bytes: number, lang: Language): string {
+  const mb = Math.max(0, bytes) / (1024 * 1024);
+  return `${mb.toLocaleString(getDateLocale(lang), {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })} MB`;
+}
+
 export const UpdateModal: React.FC<UpdateModalProps> = ({
   isOpen,
   release,
@@ -39,15 +77,71 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onUpdateNow,
 }) => {
   const { lang, t } = useLanguage();
+  const [phase, setPhase] = useState<UpdateDownloadPhase>('idle');
+  const [progress, setProgress] = useState<ApkDownloadProgressEvent>({
+    percent: 0,
+    bytesDownloaded: 0,
+    totalBytes: 0,
+  });
+  const [downloadedFilePath, setDownloadedFilePath] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
+  const activeVersionRef = useRef<string | undefined>(release?.version);
+  activeVersionRef.current = release?.version;
+
+  const isDownloading = phase === 'downloading';
+  const canInAppApkUpdate =
+    isInAppApkUpdateSupported() && Boolean(release?.apkDownloadUrl);
+
+  useEffect(() => {
+    setPhase('idle');
+    setProgress({ percent: 0, bytesDownloaded: 0, totalBytes: 0 });
+    setDownloadedFilePath(null);
+    setErrorMessage(null);
+  }, [isOpen, release?.version]);
+
+  useEffect(() => {
+    if (!isOpen || !isInAppApkUpdateSupported()) return;
+
+    let cancelled = false;
+    let listenerHandle: PluginListenerHandle | null = null;
+
+    void addApkDownloadProgressListener((event) => {
+      if (cancelled || !isOpenRef.current) return;
+      const safePercent = Math.max(0, Math.min(100, Math.round(event.percent ?? 0)));
+      const safeDownloaded = Math.max(0, Number(event.bytesDownloaded ?? 0));
+      const safeTotal = Math.max(0, Number(event.totalBytes ?? 0));
+      setProgress({
+        percent: safePercent,
+        bytesDownloaded: safeDownloaded,
+        totalBytes: safeTotal,
+      });
+    }).then((handle) => {
+      if (cancelled) {
+        if (handle) void handle.remove();
+      } else {
+        listenerHandle = handle;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !isDownloading) onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isDownloading, onClose]);
 
   if (!isOpen || !release) return null;
 
@@ -65,10 +159,117 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   const parsedNoteLines = release.notes ? formatReleaseNotesLines(release.notes) : [];
 
+  const handleStartInAppDownload = async () => {
+    if (isDownloading) return;
+    if (!canInAppApkUpdate || !release.apkDownloadUrl) {
+      onUpdateNow(release);
+      return;
+    }
+
+    const requestVersion = release.version;
+    setPhase('downloading');
+    setProgress({ percent: 0, bytesDownloaded: 0, totalBytes: 0 });
+    setErrorMessage(null);
+
+    try {
+      const targetFileName =
+        release.apkFileName || `financial-tracker-v${release.version}.apk`;
+      const result = await downloadAndInstallApk(
+        release.apkDownloadUrl,
+        targetFileName
+      );
+
+      if (!isOpenRef.current || activeVersionRef.current !== requestVersion) {
+        return;
+      }
+
+      setDownloadedFilePath(result.filePath || null);
+      setProgress((prev) => ({
+        percent: 100,
+        bytesDownloaded: prev.totalBytes > 0 ? prev.totalBytes : prev.bytesDownloaded,
+        totalBytes: prev.totalBytes > 0 ? prev.totalBytes : prev.bytesDownloaded,
+      }));
+
+      if (result.status === 'permission_required') {
+        setPhase('permission_required');
+      } else {
+        setPhase('installing');
+      }
+    } catch {
+      if (!isOpenRef.current || activeVersionRef.current !== requestVersion) {
+        return;
+      }
+      setPhase('error');
+      setErrorMessage(t.updateModal.downloadFailed);
+    }
+  };
+
+  const handleInstallExistingApk = async () => {
+    if (isDownloading) return;
+    const requestVersion = release.version;
+    setErrorMessage(null);
+
+    try {
+      const result = await installDownloadedApk(downloadedFilePath ?? undefined);
+      if (!isOpenRef.current || activeVersionRef.current !== requestVersion) {
+        return;
+      }
+      setDownloadedFilePath(result.filePath || downloadedFilePath);
+      if (result.status === 'permission_required') {
+        setPhase('permission_required');
+      } else {
+        setPhase('installing');
+      }
+    } catch {
+      if (!isOpenRef.current || activeVersionRef.current !== requestVersion) {
+        return;
+      }
+      setPhase('error');
+      setErrorMessage(t.updateModal.installFileMissing);
+    }
+  };
+
+  const handlePrimaryAction = () => {
+    if (phase === 'permission_required' || phase === 'installing') {
+      void handleInstallExistingApk();
+      return;
+    }
+    void handleStartInAppDownload();
+  };
+
+  const progressStatusLabel = (() => {
+    if (phase === 'installing' || (phase === 'downloading' && progress.percent >= 100)) {
+      return t.updateModal.openingInstaller;
+    }
+    if (progress.totalBytes > 0) {
+      return t.updateModal.downloadingProgress(
+        progress.percent,
+        formatMegabytes(progress.bytesDownloaded, lang),
+        formatMegabytes(progress.totalBytes, lang)
+      );
+    }
+    if (progress.bytesDownloaded > 0) {
+      return t.updateModal.downloadingUnknownSize(
+        formatMegabytes(progress.bytesDownloaded, lang)
+      );
+    }
+    return t.updateModal.preparingDownload;
+  })();
+
+  const primaryButtonLabel = (() => {
+    if (phase === 'downloading') return t.updateModal.downloadingBtn;
+    if (phase === 'permission_required') return t.updateModal.installNowBtn;
+    if (phase === 'installing') return t.updateModal.reopenInstallerBtn;
+    if (phase === 'error') return t.updateModal.retryDownloadBtn;
+    return t.updateModal.updateNowBtn;
+  })();
+
   return (
     <div className="fixed inset-0 z-50 bg-[#121118]/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4">
       <div
-        onClick={onClose}
+        onClick={() => {
+          if (!isDownloading) onClose();
+        }}
         aria-hidden="true"
         className="absolute inset-0"
       />
@@ -99,9 +300,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
           <button
             type="button"
+            disabled={isDownloading}
             onClick={onClose}
             aria-label={t.updateModal.closeAria}
-            className="min-w-[44px] min-h-[44px] -my-2 -mr-2 flex items-center justify-center rounded-xl text-[#706B82] hover:text-[#16151D] dark:hover:text-white shrink-0 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] -my-2 -mr-2 flex items-center justify-center rounded-xl text-[#706B82] hover:text-[#16151D] dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -160,24 +362,107 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex flex-col sm:flex-row-reverse gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => onUpdateNow(release)}
-            className="w-full sm:flex-1 min-h-[44px] px-4 py-2.5 text-xs font-bold bg-[#704BEA] hover:bg-[#5E38DB] text-white dark:bg-[#B8B2FF] dark:text-[#121118] dark:hover:bg-[#A8A0FC] rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 btn-tactile cursor-pointer"
+        {/* Download Progress & Status Panel */}
+        {(phase === 'downloading' || phase === 'installing') && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-3.5 rounded-2xl bg-[#FAF7F2] dark:bg-[#1E1D27] border border-[#704BEA]/30 dark:border-[#B8B2FF]/30 space-y-2.5"
           >
-            <ExternalLink className="w-4 h-4 shrink-0" />
-            <span>{t.updateModal.updateNowBtn}</span>
-          </button>
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#16151D] dark:text-white">
+              {phase === 'installing' || progress.percent >= 100 ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#704BEA] dark:text-[#B8B2FF]" />
+              )}
+              <span className="min-w-0 break-words tabular-nums">
+                {progressStatusLabel}
+              </span>
+            </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 text-xs font-semibold text-[#706B82] dark:text-[#9D98AC] bg-[#FAF7F2] dark:bg-[#1E1D27] border border-[#DDD7CD] dark:border-[#2D2A3B] hover:bg-[#F1ECE3] dark:hover:bg-[#262432] rounded-xl transition-colors cursor-pointer"
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={phase === 'installing' ? 100 : progress.percent}
+              className="w-full h-2.5 rounded-full bg-[#E8E2D7] dark:bg-[#2A2738] overflow-hidden"
+            >
+              <div
+                className="h-full rounded-full bg-[#704BEA] dark:bg-[#B8B2FF] transition-all duration-150"
+                style={{
+                  width: `${phase === 'installing' ? 100 : progress.percent}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {phase === 'permission_required' && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-3.5 rounded-2xl border bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5"
           >
-            {t.updateModal.laterBtn}
-          </button>
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span className="min-w-0 break-words leading-relaxed font-medium">
+              {t.updateModal.permissionRequiredGuide}
+            </span>
+          </div>
+        )}
+
+        {phase === 'error' && errorMessage && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-2xl border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2.5"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+            <span className="min-w-0 break-words leading-relaxed font-medium">
+              {errorMessage}
+            </span>
+          </div>
+        )}
+
+        {/* Action Buttons */}
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-col sm:flex-row-reverse gap-2">
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={handlePrimaryAction}
+              className="w-full sm:flex-1 min-h-[44px] px-4 py-2.5 text-xs font-bold bg-[#704BEA] hover:bg-[#5E38DB] text-white dark:bg-[#B8B2FF] dark:text-[#121118] dark:hover:bg-[#A8A0FC] disabled:opacity-65 disabled:cursor-not-allowed rounded-xl shadow-xs transition-colors flex items-center justify-center gap-2 btn-tactile cursor-pointer"
+            >
+              {phase === 'downloading' ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+              ) : phase === 'permission_required' || phase === 'installing' ? (
+                <PackageCheck className="w-4 h-4 shrink-0" />
+              ) : canInAppApkUpdate ? (
+                <Download className="w-4 h-4 shrink-0" />
+              ) : (
+                <ExternalLink className="w-4 h-4 shrink-0" />
+              )}
+              <span>{primaryButtonLabel}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={onClose}
+              className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 text-xs font-semibold text-[#706B82] dark:text-[#9D98AC] bg-[#FAF7F2] dark:bg-[#1E1D27] border border-[#DDD7CD] dark:border-[#2D2A3B] hover:bg-[#F1ECE3] dark:hover:bg-[#262432] disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer"
+            >
+              {t.updateModal.laterBtn}
+            </button>
+          </div>
+
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => openReleaseUrl(release)}
+              className="min-h-[36px] px-2.5 py-1 text-[11px] font-medium text-[#706B82] dark:text-[#9D98AC] hover:text-[#704BEA] dark:hover:text-[#B8B2FF] hover:underline inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <ExternalLink className="w-3 h-3 shrink-0" />
+              <span>{t.updateModal.downloadViaBrowser}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

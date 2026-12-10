@@ -182,11 +182,7 @@ public class FinanceNotificationListenerService extends NotificationListenerServ
     public static JSONArray drainQueue(Context context) {
         synchronized (QUEUE_LOCK) {
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            JSONArray queue = parseJsonArray(prefs.getString(KEY_QUEUE, "[]"));
-            if (queue.length() > 0) {
-                prefs.edit().putString(KEY_QUEUE, "[]").commit();
-            }
-            return queue;
+            return parseJsonArray(prefs.getString(KEY_QUEUE, "[]"));
         }
     }
 

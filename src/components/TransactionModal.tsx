@@ -13,6 +13,7 @@ import {
   AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
+  Bell,
   Camera as CameraIcon,
   CheckCircle2,
   Info,
@@ -200,11 +201,27 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+export interface NotificationReviewDraft {
+  notificationId: string;
+  appName: string;
+  type: TransactionType;
+  amount: number;
+  description: string;
+  categoryId: string;
+  transactionDate: string; // YYYY-MM-DD
+  notes: string;
+  tags: string[];
+  idempotencyKey: string;
+}
+
 interface TransactionModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (tx: Omit<Transaction, 'id' | 'idempotencyKey' | 'syncStatus' | 'createdAt'> & { id?: string }) => void;
   editingTransaction?: Transaction | null;
+  notificationReview?: NotificationReviewDraft | null;
+  notificationReviewIndex?: number;
+  notificationReviewTotal?: number;
   initialType?: TransactionType;
   categories: Category[];
   currency: CurrencyCode;
@@ -215,6 +232,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   onClose,
   onSave,
   editingTransaction,
+  notificationReview,
+  notificationReviewIndex,
+  notificationReviewTotal,
   initialType = 'EXPENSE',
   categories,
   currency,
@@ -231,6 +251,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [isVisible, setIsVisible] = useState<boolean>(false);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanNotice, setScanNotice] = useState<ScanNotice | null>(null);
+  const [renderedReview, setRenderedReview] = useState<{
+    draft: NotificationReviewDraft;
+    current: number;
+    total: number;
+  } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -240,7 +265,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     }
 
     setIsVisible(false);
-    const timer = window.setTimeout(() => setIsMounted(false), 300);
+    const timer = window.setTimeout(() => {
+      setIsMounted(false);
+      setRenderedReview(null);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [isOpen]);
 
@@ -267,6 +295,25 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (editingTransaction || !notificationReview) {
+      setRenderedReview(null);
+      return;
+    }
+    setRenderedReview({
+      draft: notificationReview,
+      current: notificationReviewIndex ?? 1,
+      total: notificationReviewTotal ?? 1,
+    });
+  }, [
+    isOpen,
+    editingTransaction,
+    notificationReview,
+    notificationReviewIndex,
+    notificationReviewTotal,
+  ]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     setIsScanning(false);
     setScanNotice(null);
     if (editingTransaction) {
@@ -277,6 +324,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setTransactionDate(toDateInputValue(editingTransaction.transactionDate));
       setNotes(editingTransaction.notes || '');
       setTagsInput(editingTransaction.tags.join(', '));
+    } else if (notificationReview) {
+      const matchedCategory = categories.find(
+        (c) => c.id === notificationReview.categoryId && c.type === notificationReview.type
+      );
+      setType(notificationReview.type);
+      setAmountInput(formatThousandInput(String(Math.round(notificationReview.amount))));
+      setDescription(notificationReview.description);
+      setCategoryId(matchedCategory ? matchedCategory.id : categoryForType(notificationReview.type));
+      setTransactionDate(toDateInputValue(notificationReview.transactionDate));
+      setNotes(notificationReview.notes || '');
+      setTagsInput(notificationReview.tags.join(', '));
     } else {
       setType(initialType);
       setAmountInput(formatThousandInput('50000'));
@@ -286,7 +344,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setNotes('');
       setTagsInput('');
     }
-  }, [editingTransaction, isOpen, categories, initialType]);
+  }, [editingTransaction, notificationReview, isOpen, categories, initialType]);
 
   if (!isMounted) return null;
 
@@ -409,6 +467,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isOpen) return;
     const parsedAmount = parseThousandInput(amountInput);
     if (!description.trim() || parsedAmount <= 0) return;
 
@@ -434,7 +493,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const availableCategories = categories.filter((c) => c.type === type);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:pb-6">
+    <div
+      className={`fixed inset-0 z-50 flex items-end justify-center sm:pb-6 ${
+        isVisible ? '' : 'pointer-events-none'
+      }`}
+    >
       <div
         onClick={onClose}
         aria-hidden="true"
@@ -465,6 +528,26 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Notification Review Banner */}
+        {renderedReview && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="p-3 rounded-xl border bg-[#FAF7F2] dark:bg-[#1E1D27] border-[#704BEA]/30 dark:border-[#B8B2FF]/30 text-xs text-[#16151D] dark:text-[#E2DFEC] flex items-start gap-2.5"
+          >
+            <div className="w-7 h-7 rounded-lg bg-[#704BEA]/15 dark:bg-[#B8B2FF]/15 text-[#704BEA] dark:text-[#B8B2FF] flex items-center justify-center shrink-0">
+              <Bell className="w-3.5 h-3.5" />
+            </div>
+            <span className="min-w-0 break-words leading-relaxed font-medium">
+              {t.txModal.notifReviewBanner(
+                renderedReview.draft.appName,
+                renderedReview.current,
+                renderedReview.total
+              )}
+            </span>
+          </div>
+        )}
 
         {/* Transaction Type Segmented Switcher */}
         <div className="grid grid-cols-2 gap-1 p-1 bg-[#F1ECE3] dark:bg-[#1E1D27] rounded-xl border border-[#DDD7CD] dark:border-[#2D2A3B]">
@@ -640,7 +723,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             onClick={onClose}
             className="min-h-[44px] px-4 py-2.5 text-xs font-semibold text-[#706B82] dark:text-[#9D98AC] hover:bg-black/5 dark:hover:bg-white/5 rounded-xl"
           >
-            {t.common.cancel}
+            {renderedReview ? t.txModal.skipBtn : t.common.cancel}
           </button>
           <button
             type="submit"

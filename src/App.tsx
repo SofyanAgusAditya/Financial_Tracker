@@ -25,7 +25,10 @@ import { TransactionsView } from './components/TransactionsView';
 import { BudgetsView } from './components/BudgetsView';
 import { ReportsView } from './components/ReportsView';
 import { RecurringView } from './components/RecurringView';
-import { TransactionModal } from './components/TransactionModal';
+import {
+  NotificationReviewDraft,
+  TransactionModal,
+} from './components/TransactionModal';
 import { OfflineSyncModal } from './components/OfflineSyncModal';
 import { CashBookModal } from './components/CashBookModal';
 import { UpdateModal } from './components/UpdateModal';
@@ -159,6 +162,9 @@ export default function App() {
       if (unlockTransitionTimerRef.current !== null) {
         window.clearTimeout(unlockTransitionTimerRef.current);
       }
+      if (reviewTransitionTimerRef.current !== null) {
+        window.clearTimeout(reviewTransitionTimerRef.current);
+      }
     };
   }, []);
 
@@ -261,15 +267,31 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Modals
+  // Modals & Notification Review FIFO Queue
   const [showTxModal, setShowTxModal] = useState<boolean>(false);
+  const showTxModalRef = useRef<boolean>(showTxModal);
+  showTxModalRef.current = showTxModal;
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [txModalType, setTxModalType] = useState<TransactionType>('EXPENSE');
+  const [notificationReviewQueue, setNotificationReviewQueue] = useState<NotificationReviewDraft[]>([]);
+  const notificationReviewQueueRef = useRef<NotificationReviewDraft[]>(notificationReviewQueue);
+  notificationReviewQueueRef.current = notificationReviewQueue;
+  const [activeReviewNotification, setActiveReviewNotification] = useState<NotificationReviewDraft | null>(null);
+  const activeReviewNotificationRef = useRef<NotificationReviewDraft | null>(activeReviewNotification);
+  activeReviewNotificationRef.current = activeReviewNotification;
+  const [reviewBatchCompleted, setReviewBatchCompleted] = useState<number>(0);
+  const [isReviewTransitioning, setIsReviewTransitioning] = useState<boolean>(false);
+  const isReviewTransitioningRef = useRef<boolean>(isReviewTransitioning);
+  isReviewTransitioningRef.current = isReviewTransitioning;
+  const reviewTransitionTimerRef = useRef<number | null>(null);
+  const [hasInitialNotifSyncCompleted, setHasInitialNotifSyncCompleted] = useState<boolean>(false);
   const [showDataModal, setShowDataModal] = useState<boolean>(false);
   const [showCashBookModal, setShowCashBookModal] = useState<boolean>(false);
   const [availableUpdate, setAvailableUpdate] = useState<ReleaseUpdateInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState<boolean>(false);
+  const [deferredUpdateModal, setDeferredUpdateModal] = useState<boolean>(false);
   const hasCheckedUpdateSessionRef = useRef<boolean>(false);
+  const handleCloseTxModalRef = useRef<() => void>(() => {});
 
   // Android hardware/gesture back button handling
   const lastBackPressRef = useRef<number>(0);
@@ -321,7 +343,7 @@ export default function App() {
       }
       if (state.showTxModal) {
         lastBackPressRef.current = 0;
-        setShowTxModal(false);
+        handleCloseTxModalRef.current();
         return;
       }
       if (state.showDataModal) {
@@ -373,7 +395,7 @@ export default function App() {
     };
   }, []);
 
-  const ingestBankNotifications = (
+  const enqueueBankNotifications = (
     items: RawFinanceNotification[],
     options?: { force?: boolean }
   ): number => {
@@ -390,25 +412,41 @@ export default function App() {
     const existingIdemKeys = new Set(
       transactionsRef.current.map((tx) => tx.idempotencyKey)
     );
-    const seenIds: string[] = [];
-    const createdTxs: Transaction[] = [];
-    const recordedMeta: Array<{ appName: string; amount: number; txType: TransactionType }> = [];
+    const inMemoryIds = new Set<string>(
+      notificationReviewQueueRef.current.map((item) => item.notificationId)
+    );
+    if (activeReviewNotificationRef.current) {
+      inMemoryIds.add(activeReviewNotificationRef.current.notificationId);
+    }
+
+    const discardIds: string[] = [];
+    const newDrafts: NotificationReviewDraft[] = [];
 
     for (const item of items) {
-      if (!item || !item.id || processedSet.has(item.id)) {
+      if (!item || !item.id) {
         continue;
       }
 
-      processedSet.add(item.id);
-      seenIds.push(item.id);
+      if (inMemoryIds.has(item.id)) {
+        continue;
+      }
+
+      if (processedSet.has(item.id)) {
+        discardIds.push(item.id);
+        continue;
+      }
 
       const idempotencyKey = `notif-${item.id}`;
       if (existingIdemKeys.has(idempotencyKey)) {
+        processedSet.add(item.id);
+        discardIds.push(item.id);
         continue;
       }
 
       const parsed = parseBankNotification(item, categoriesRef.current);
       if (!parsed) {
+        processedSet.add(item.id);
+        discardIds.push(item.id);
         continue;
       }
 
@@ -418,55 +456,33 @@ export default function App() {
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
 
-      const newTx: Transaction = {
-        id: createId('tx'),
-        categoryId: parsed.categoryId,
+      newDrafts.push({
+        notificationId: item.id,
+        appName: parsed.appName,
         type: txType,
         amount: parsed.amount,
-        currency: 'IDR',
         description: parsed.description,
+        categoryId: parsed.categoryId,
+        transactionDate: parsed.date,
         notes: parsed.notes,
-        transactionDate: new Date(`${parsed.date}T12:00:00`).toISOString(),
         tags: appTag ? ['auto-notif', appTag] : ['auto-notif'],
         idempotencyKey,
-        syncStatus: 'SYNCED',
-        createdAt: new Date().toISOString(),
-      };
-
-      createdTxs.push(newTx);
-      existingIdemKeys.add(idempotencyKey);
-      recordedMeta.push({
-        appName: parsed.appName,
-        amount: parsed.amount,
-        txType,
       });
+      inMemoryIds.add(item.id);
     }
 
-    if (seenIds.length > 0) {
-      markNotificationIdsProcessed(seenIds);
+    if (discardIds.length > 0) {
+      markNotificationIdsProcessed(discardIds);
+      void acknowledgePendingNotifications(discardIds);
     }
 
-    if (createdTxs.length > 0) {
-      transactionsRef.current = [...createdTxs.reverse(), ...transactionsRef.current];
-      setTransactions(transactionsRef.current);
-
-      if (recordedMeta.length === 1) {
-        const entry = recordedMeta[0];
-        const sign = entry.txType === 'INCOME' ? '+' : '-';
-        const formattedAmount = formatCurrency(entry.amount, 'IDR');
-        showToastRef.current(
-          toastMessagesRef.current.autoRecordedSingle(sign, formattedAmount, entry.appName),
-          entry.txType === 'INCOME' ? 'income' : 'expense'
-        );
-      } else {
-        showToastRef.current(
-          toastMessagesRef.current.autoRecordedMultiple(recordedMeta.length),
-          'info'
-        );
-      }
+    if (newDrafts.length > 0) {
+      const nextQueue = [...notificationReviewQueueRef.current, ...newDrafts];
+      notificationReviewQueueRef.current = nextQueue;
+      setNotificationReviewQueue(nextQueue);
     }
 
-    return createdTxs.length;
+    return newDrafts.length;
   };
 
   const syncPendingNotifications = async () => {
@@ -486,14 +502,19 @@ export default function App() {
       if (!granted || !isUnlockedRef.current || !autoRecordEnabledRef.current) return;
       const items = await drainPendingNotifications();
       if (!isUnlockedRef.current) return;
-      ingestBankNotifications(items);
+      enqueueBankNotifications(items);
     } finally {
       syncingNotifsRef.current = false;
     }
   };
 
   useEffect(() => {
-    if (!isNotificationCaptureSupported() || !isHydrated || !isUnlocked || !autoRecordEnabled) {
+    if (!isHydrated || !isUnlocked || isChangingPin || isUnlockTransitioning) {
+      return;
+    }
+
+    if (!isNotificationCaptureSupported() || !autoRecordEnabled) {
+      setHasInitialNotifSyncCompleted(true);
       return;
     }
 
@@ -501,7 +522,11 @@ export default function App() {
     let appStateHandle: PluginListenerHandle | null = null;
     let notifHandle: PluginListenerHandle | null = null;
 
-    void syncPendingNotifications();
+    void syncPendingNotifications().finally(() => {
+      if (!removed) {
+        setHasInitialNotifSyncCompleted(true);
+      }
+    });
 
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive && !removed && isUnlockedRef.current) {
@@ -517,10 +542,7 @@ export default function App() {
 
     void addNotificationListener((item) => {
       if (!removed && isUnlockedRef.current && autoRecordEnabledRef.current) {
-        ingestBankNotifications([item]);
-        if (item?.id) {
-          void acknowledgePendingNotifications([item.id]);
-        }
+        enqueueBankNotifications([item]);
       }
     }).then((handle) => {
       if (removed) {
@@ -539,18 +561,102 @@ export default function App() {
         void notifHandle.remove();
       }
     };
-  }, [isHydrated, isUnlocked, autoRecordEnabled]);
+  }, [isHydrated, isUnlocked, isChangingPin, isUnlockTransitioning, autoRecordEnabled]);
+
+  useEffect(() => {
+    if (
+      !isUnlocked ||
+      isChangingPin ||
+      isUnlockTransitioning ||
+      isReviewTransitioning ||
+      activeReviewNotification !== null ||
+      notificationReviewQueue.length === 0 ||
+      showTxModal ||
+      showDataModal ||
+      showCashBookModal ||
+      showSecurityModal ||
+      showUpdateModal
+    ) {
+      return;
+    }
+
+    const nextItem = notificationReviewQueue[0];
+    activeReviewNotificationRef.current = nextItem;
+    setActiveReviewNotification(nextItem);
+    setEditingTx(null);
+    setTxModalType(nextItem.type);
+    showTxModalRef.current = true;
+    setShowTxModal(true);
+  }, [
+    isUnlocked,
+    isChangingPin,
+    isUnlockTransitioning,
+    isReviewTransitioning,
+    notificationReviewQueue,
+    activeReviewNotification,
+    showTxModal,
+    showDataModal,
+    showCashBookModal,
+    showSecurityModal,
+    showUpdateModal,
+  ]);
+
+  const handleCloseTxModal = () => {
+    showTxModalRef.current = false;
+    setShowTxModal(false);
+
+    const reviewing = activeReviewNotificationRef.current;
+    if (!reviewing) {
+      return;
+    }
+
+    activeReviewNotificationRef.current = null;
+    setActiveReviewNotification(null);
+    markNotificationIdsProcessed([reviewing.notificationId]);
+    void acknowledgePendingNotifications([reviewing.notificationId]);
+
+    const remaining = notificationReviewQueueRef.current.filter(
+      (item) => item.notificationId !== reviewing.notificationId
+    );
+    notificationReviewQueueRef.current = remaining;
+    setNotificationReviewQueue(remaining);
+
+    if (reviewTransitionTimerRef.current !== null) {
+      window.clearTimeout(reviewTransitionTimerRef.current);
+      reviewTransitionTimerRef.current = null;
+    }
+
+    if (remaining.length > 0) {
+      setReviewBatchCompleted((prev) => prev + 1);
+      isReviewTransitioningRef.current = true;
+      setIsReviewTransitioning(true);
+      reviewTransitionTimerRef.current = window.setTimeout(() => {
+        reviewTransitionTimerRef.current = null;
+        isReviewTransitioningRef.current = false;
+        setIsReviewTransitioning(false);
+      }, 220);
+    } else {
+      setReviewBatchCompleted(0);
+    }
+  };
+  handleCloseTxModalRef.current = handleCloseTxModal;
 
   const openNewTransaction = (type: TransactionType = 'EXPENSE') => {
     if (isUnlockTransitioningRef.current) return;
+    activeReviewNotificationRef.current = null;
+    setActiveReviewNotification(null);
     setEditingTx(null);
     setTxModalType(type);
+    showTxModalRef.current = true;
     setShowTxModal(true);
   };
 
   const openEditTransaction = (tx: Transaction) => {
+    activeReviewNotificationRef.current = null;
+    setActiveReviewNotification(null);
     setEditingTx(tx);
     setTxModalType(tx.type);
+    showTxModalRef.current = true;
     setShowTxModal(true);
   };
 
@@ -574,10 +680,13 @@ export default function App() {
       ? transactionsRef.current.find((t) => t.id === txData.id) ?? null
       : null;
 
+    const reviewDraft = !existing ? activeReviewNotificationRef.current : null;
+
     const newTx: Transaction = {
       ...txData,
       id: existing?.id ?? txData.id ?? createId('tx'),
-      idempotencyKey: existing?.idempotencyKey ?? createId('idem'),
+      idempotencyKey:
+        existing?.idempotencyKey ?? reviewDraft?.idempotencyKey ?? createId('idem'),
       syncStatus: 'SYNCED',
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
@@ -771,8 +880,22 @@ export default function App() {
       window.clearTimeout(unlockTransitionTimerRef.current);
       unlockTransitionTimerRef.current = null;
     }
+    if (reviewTransitionTimerRef.current !== null) {
+      window.clearTimeout(reviewTransitionTimerRef.current);
+      reviewTransitionTimerRef.current = null;
+    }
     isUnlockTransitioningRef.current = false;
     setIsUnlockTransitioning(false);
+    isReviewTransitioningRef.current = false;
+    setIsReviewTransitioning(false);
+    activeReviewNotificationRef.current = null;
+    setActiveReviewNotification(null);
+    notificationReviewQueueRef.current = [];
+    setNotificationReviewQueue([]);
+    setReviewBatchCompleted(0);
+    setHasInitialNotifSyncCompleted(false);
+    setDeferredUpdateModal(false);
+    showTxModalRef.current = false;
     setShowTxModal(false);
     setShowDataModal(false);
     setShowSecurityModal(false);
@@ -798,7 +921,12 @@ export default function App() {
       !isUnlocked ||
       isChangingPin ||
       isUnlockTransitioning ||
+      !hasInitialNotifSyncCompleted ||
       currentTab !== 'dashboard' ||
+      notificationReviewQueue.length > 0 ||
+      activeReviewNotification !== null ||
+      isReviewTransitioning ||
+      showTxModal ||
       hasCheckedUpdateSessionRef.current
     ) {
       return;
@@ -812,7 +940,16 @@ export default function App() {
         if (cancelled || !isUnlockedRef.current) return;
         if (result.status === 'update_available') {
           setAvailableUpdate(result.release);
-          setShowUpdateModal(true);
+          if (
+            notificationReviewQueueRef.current.length > 0 ||
+            activeReviewNotificationRef.current !== null ||
+            isReviewTransitioningRef.current ||
+            showTxModalRef.current
+          ) {
+            setDeferredUpdateModal(true);
+          } else {
+            setShowUpdateModal(true);
+          }
         }
       })
       .catch(() => {
@@ -822,7 +959,45 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isUnlocked, isChangingPin, isUnlockTransitioning, currentTab]);
+  }, [
+    isUnlocked,
+    isChangingPin,
+    isUnlockTransitioning,
+    hasInitialNotifSyncCompleted,
+    currentTab,
+    notificationReviewQueue,
+    activeReviewNotification,
+    isReviewTransitioning,
+    showTxModal,
+  ]);
+
+  useEffect(() => {
+    if (
+      !deferredUpdateModal ||
+      !availableUpdate ||
+      !isUnlocked ||
+      isChangingPin ||
+      isUnlockTransitioning ||
+      notificationReviewQueue.length > 0 ||
+      activeReviewNotification !== null ||
+      isReviewTransitioning ||
+      showTxModal
+    ) {
+      return;
+    }
+    setDeferredUpdateModal(false);
+    setShowUpdateModal(true);
+  }, [
+    deferredUpdateModal,
+    availableUpdate,
+    isUnlocked,
+    isChangingPin,
+    isUnlockTransitioning,
+    notificationReviewQueue,
+    activeReviewNotification,
+    isReviewTransitioning,
+    showTxModal,
+  ]);
 
   const handleManualCheckUpdate = async (): Promise<UpdateCheckResult> => {
     const result = await checkForAppUpdate(APP_VERSION);
@@ -1029,9 +1204,15 @@ export default function App() {
       {/* Transaction Add / Edit Modal */}
       <TransactionModal
         isOpen={showTxModal}
-        onClose={() => setShowTxModal(false)}
+        onClose={handleCloseTxModal}
         onSave={handleSaveTransaction}
         editingTransaction={editingTx}
+        notificationReview={activeReviewNotification}
+        notificationReviewIndex={reviewBatchCompleted + 1}
+        notificationReviewTotal={
+          reviewBatchCompleted +
+          Math.max(notificationReviewQueue.length, activeReviewNotification ? 1 : 0)
+        }
         initialType={txModalType}
         categories={categories}
         currency={currency}

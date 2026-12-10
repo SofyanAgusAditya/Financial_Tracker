@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.3.0';
 export const GITHUB_REPO = 'SofyanAgusAditya/Financial_Tracker';
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_FALLBACK_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -12,6 +12,7 @@ export interface ReleaseUpdateInfo {
   notes: string;
   releaseUrl: string;
   apkDownloadUrl?: string;
+  apkFileName?: string;
   publishedAt?: string;
 }
 
@@ -29,6 +30,7 @@ interface SemverParts {
 
 interface GitHubReleaseAsset {
   name?: unknown;
+  content_type?: unknown;
   browser_download_url?: unknown;
 }
 
@@ -158,18 +160,36 @@ export async function checkForAppUpdate(
         : undefined;
 
     let apkDownloadUrl: string | undefined;
+    let apkFileName: string | undefined;
     if (Array.isArray(data.assets)) {
-      const apkAsset = (data.assets as GitHubReleaseAsset[]).find(
-        (asset) =>
+      const assets = data.assets as GitHubReleaseAsset[];
+      const hasValidDownloadUrl = (asset: GitHubReleaseAsset | undefined): boolean =>
+        Boolean(
           asset &&
-          typeof asset === 'object' &&
-          typeof asset.name === 'string' &&
-          asset.name.toLowerCase().endsWith('.apk') &&
-          typeof asset.browser_download_url === 'string' &&
-          /^https?:\/\//i.test(asset.browser_download_url)
-      );
+            typeof asset === 'object' &&
+            typeof asset.browser_download_url === 'string' &&
+            /^https?:\/\//i.test(asset.browser_download_url)
+        );
+
+      const apkAsset =
+        assets.find(
+          (asset) =>
+            hasValidDownloadUrl(asset) &&
+            typeof asset.name === 'string' &&
+            asset.name.trim().toLowerCase().endsWith('.apk')
+        ) ??
+        assets.find(
+          (asset) =>
+            hasValidDownloadUrl(asset) &&
+            (/\.apk(?:$|[?#])/i.test(String(asset.browser_download_url)) ||
+              asset.content_type === 'application/vnd.android.package-archive')
+        );
+
       if (typeof apkAsset?.browser_download_url === 'string') {
         apkDownloadUrl = apkAsset.browser_download_url;
+        if (typeof apkAsset.name === 'string' && apkAsset.name.trim().length > 0) {
+          apkFileName = apkAsset.name.trim();
+        }
       }
     }
 
@@ -183,6 +203,7 @@ export async function checkForAppUpdate(
           notes,
           releaseUrl,
           apkDownloadUrl,
+          apkFileName,
           publishedAt,
         },
       };
